@@ -11,7 +11,7 @@ from py_yt import VideosSearch, Playlist
 
 
 # Foxy API configuration
-API_URL = "https://foxyapi-754021477263.herokuapp.com"
+API_URL = "https://api.foxry.in"
 API_KEY = "dm_3sOKQeFjlqhhNg0ajFcdNQZZHPM"
 
 
