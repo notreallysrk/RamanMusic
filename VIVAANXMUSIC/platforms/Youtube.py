@@ -1,3 +1,4 @@
+import asyncio
 import os
 import re
 from typing import Union
@@ -12,7 +13,7 @@ from py_yt import VideosSearch, Playlist
 
 # Foxy API configuration
 API_URL = "https://api.foxry.in"
-API_KEY = "dm_3sOKQeFjlqhhNg0ajFcdNQZZHPM"
+API_KEY = os.environ.get("FOXY_API_KEY", "").strip()
 
 
 DOWNLOAD_DIR = "downloads"
@@ -108,109 +109,59 @@ def _response_extension(resp, is_audio: bool) -> str:
     return "m4a" if is_audio else "mp4"
 
 
-async def _download_media(link: str, kind: str, timeout: int) -> str:
+async def _download_media(link: str, kind: str, timeout: int) -> str | None:
+    """
+    Ask Foxy API to process the song/video and upload it to the configured
+    Telegram channel. Returns the Telegram message URL from /api/play.
+
+    Note: this returns a URL, not a local file path.
+    """
     if not link or not isinstance(link, str):
         return None
 
     if not API_KEY:
         return None
 
-    video_id = _extract_video_id(link)
-    is_audio = kind == "audio"
-    external = AUDIO_DOWNLOAD_PATH if is_audio else VIDEO_DOWNLOAD_PATH
-    extensions = AUDIO_EXTENSIONS if is_audio else VIDEO_EXTENSIONS
-
-    if external:
-        found = _find_external(external, video_id, extensions)
-        if found:
-            return found
-
-    os.makedirs(DOWNLOAD_DIR, exist_ok=True)
-
-    file_path = os.path.join(
-        DOWNLOAD_DIR,
-        f"{video_id}.{'m4a' if is_audio else 'mp4'}",
-    )
-
-    if os.path.exists(file_path) and os.path.getsize(file_path) > 0:
-        return file_path
-
+    params = {
+        "query": link,
+        "video": "true" if kind == "video" else "false",
+    }
     headers = {
         "X-API-Key": API_KEY,
-        "Accept": "application/octet-stream",
-    }
-
-    payload = {
-        "url": link,
-        "mode": "audio" if is_audio else "best",
+        "Accept": "application/json",
     }
 
     try:
         timeout_config = aiohttp.ClientTimeout(total=timeout)
-
         async with aiohttp.ClientSession(timeout=timeout_config) as session:
-            async with session.post(
-                f"{API_URL}/api/download",
-                json=payload,
+            async with session.get(
+                f"{API_URL}/api/play",
+                params=params,
                 headers=headers,
             ) as resp:
-
                 if resp.status != 200:
+                    # Do not log response bodies: they may contain sensitive data.
                     return None
 
-                if external:
-                    found = _find_external(
-                        external,
-                        video_id,
-                        extensions,
-                        resp,
-                    )
-                    if found:
-                        return found
+                data = await resp.json(content_type=None)
+                if not isinstance(data, dict):
+                    return None
 
-                extension = _response_extension(resp, is_audio)
+                result_link = data.get("link")
+                if isinstance(result_link, str) and result_link.startswith(("https://", "http://")):
+                    return result_link
 
-                file_path = os.path.join(
-                    DOWNLOAD_DIR,
-                    f"{video_id}.{extension}",
-                )
+                return None
 
-                with open(file_path, "wb") as output:
-                    async for chunk in resp.content.iter_chunked(131072):
-                        output.write(chunk)
-
-        if os.path.isfile(file_path) and os.path.getsize(file_path) > 0:
-            return file_path
-
-        if os.path.exists(file_path):
-            os.remove(file_path)
-
-        return None
-
-    except (aiohttp.ClientError, TimeoutError, OSError):
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
-
-        return None
-
-    except Exception:
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except OSError:
-                pass
-
+    except (aiohttp.ClientError, asyncio.TimeoutError, TimeoutError, ValueError):
         return None
 
 
-async def download_song(link: str) -> str:
+async def download_song(link: str) -> str | None:
     return await _download_media(link, "audio", 300)
 
 
-async def download_video(link: str) -> str:
+async def download_video(link: str) -> str | None:
     return await _download_media(link, "video", 600)
 
 
@@ -282,18 +233,23 @@ class YouTubeAPI:
             link = link.split("&")[0]
 
         results = VideosSearch(link, limit=1)
+        response = await results.next()
+        items = response.get("result") if isinstance(response, dict) else None
 
-        for result in (await results.next())["result"]:
-            title = result["title"]
-            duration_min = result["duration"]
-            thumbnail = result["thumbnails"][0]["url"].split("?")[0]
-            vidid = result["id"]
+        if not items:
+            raise ValueError("No YouTube search results found")
 
-            duration_sec = (
-                int(time_to_seconds(duration_min))
-                if duration_min else 0
-            )
+        result = items[0]
+        title = result.get("title")
+        duration_min = result.get("duration")
+        thumbnails = result.get("thumbnails") or []
+        thumbnail = thumbnails[0].get("url", "").split("?")[0] if thumbnails else ""
+        vidid = result.get("id")
 
+        if not title or not vidid:
+            raise ValueError("YouTube returned incomplete track details")
+
+        duration_sec = int(time_to_seconds(duration_min)) if duration_min else 0
         return title, duration_min, duration_sec, thumbnail, vidid
 
     async def title(
@@ -412,13 +368,22 @@ class YouTubeAPI:
             link = link.split("&")[0]
 
         results = VideosSearch(link, limit=1)
+        response = await results.next()
+        items = response.get("result") if isinstance(response, dict) else None
 
-        for result in (await results.next())["result"]:
-            title = result["title"]
-            duration_min = result["duration"]
-            vidid = result["id"]
-            yturl = result["link"]
-            thumbnail = result["thumbnails"][0]["url"].split("?")[0]
+        if not items:
+            raise ValueError("No YouTube search results found")
+
+        result = items[0]
+        title = result.get("title")
+        duration_min = result.get("duration")
+        vidid = result.get("id")
+        yturl = result.get("link")
+        thumbnails = result.get("thumbnails") or []
+        thumbnail = thumbnails[0].get("url", "").split("?")[0] if thumbnails else ""
+
+        if not title or not vidid or not yturl:
+            raise ValueError("YouTube returned incomplete track details")
 
         track_details = {
             "title": title,
