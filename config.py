@@ -86,8 +86,8 @@ START_VIDS = [
 
 # welcome Media assets 
 WEL_VIDS = [
-"https://graph.org/file/aee93acfc99ff17e094a7-3e96c75f9bcb0dacde.jpg",
-"https://graph.org/file/cb0758c395ca82dfc3a6d-d6a5f3d5ac2f0484dd.jpg",
+"https://graph.org/file/95c842ed43ec3dd2d9f46-992340d28f8cbe9f10.jpg",
+"https://graph.org/file/95c842ed43ec3dd2d9f46-992340d28f8cbe9f10.jpg",
 ]
 
 STICKERS = [
